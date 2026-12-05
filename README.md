@@ -91,7 +91,7 @@ jobs:
       bundle-paths: "README.md CHANGELOG.md SPEC_VERSION LICENSE rom vendor"
 ```
 
-`bundle-paths` lists what goes into the tar (default: the §6.8 disassembly set); paths that don't exist in the app repo are dropped silently, so optional directories like `graphs/` need no extra configuration.
+`bundle-paths` lists what goes into the tar (default: the §6.8 disassembly set); paths that don't exist in the app repo are dropped silently, so optional directories like `graphs/` need no extra configuration. Pass `rom-path` when the released ROM isn't the entry's basename (e.g. `rom/edit.rom`); the generic tier derives it from `entry`.
 
 ## The composite action (`action.yml`)
 

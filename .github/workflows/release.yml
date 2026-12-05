@@ -39,6 +39,11 @@ on:
         required: false
         default: ""
         type: string
+      rom-path:
+        description: "The ROM to release (make tier: the app's assembled/committed ROM; generic tier derives it from entry)"
+        required: false
+        default: ""
+        type: string
       bundle-paths:
         description: "Paths packed into the bundle tar (default: the §6.8 disassembly set)"
         required: false
@@ -95,7 +100,7 @@ jobs:
       - name: Locate the assembled ROM
         id: rom
         run: |
-          rom="${{ inputs.assembler-rom }}"
+          rom="${{ inputs.rom-path }}"
           [ -n "$rom" ] || rom="$(basename '${{ inputs.entry }}' .tal).rom"
           [ -f "$rom" ] || { echo "assembled ROM $rom not found"; exit 1; }
           echo "path=$rom" >> "$GITHUB_OUTPUT"
