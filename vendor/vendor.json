@@ -1,0 +1,18 @@
+[
+  {
+    "name": "uxncli",
+    "version": "rns-fork",
+    "license": "MIT",
+    "source": "rns://3ea5aad068a337670f5bb8073226adb4/public/uxncli (src/uxncli.c)",
+    "sha256": "fde211f883d5bcfdc8f76ad0572a99aea12270a64848ed52a9604a15bcaf7aeb",
+    "justification": "The Volvelle console VM (1 MB banks, expansion device): CI needs a Varvara VM to run the vendored Drifblim assembler; one ANSI C file, no SDL, builds in seconds with plain cc. MIT, EUPL-1.2 compatible."
+  },
+  {
+    "name": "drifblim",
+    "version": "100r (stock, metadata-validated)",
+    "license": "MIT",
+    "source": "https://git.sr.ht/~rabbits/drifblim",
+    "sha256": "42b54e0edf91115677e063e9f2314cf61693f3b1bc96cc8557300e64b909dc0f",
+    "justification": "The 100r self-hosting assembler ROM, vendored as data (app.md section 276); CI assembles app entry .tal files with it. MIT, EUPL-1.2 compatible."
+  }
+]

@@ -1,0 +1,151 @@
+# Reusable release for Uxn/Varvara apps (Volvelle utilities).
+#
+# Triggered by a Kelvin tag (e.g. 90K or v90K). Verifies the tag against the
+# ROM's metadata field 58 (the bundle degree, app.md §7.1), assembles, and
+# attaches a deterministic ustar bundle (app.md §268: sorted entries, zeroed
+# mtime/uid/gid, no compression — identical bundles produce byte-identical
+# archives) plus the bare .rom and .sym to a GitHub release.
+#
+# Call it from an app repo (.github/workflows/release.yml):
+#   on:
+#     push:
+#       tags: ["v*K", "*K"]
+#   jobs:
+#     release:
+#       permissions: { contents: write }
+#       uses: <owner>/uxn-ci/.github/workflows/release.yml@main
+#       with:
+#         make-targets: "check test"
+#         bundle-paths: "README.md CHANGELOG.md SPEC_VERSION LICENSE rom vendor"
+name: Uxn release
+
+on:
+  workflow_call:
+    inputs:
+      entry:
+        required: false
+        default: "rom/main.tal"
+        type: string
+      assembler-rom:
+        required: false
+        default: ""
+        type: string
+      make-targets:
+        description: "Make targets to build/verify before releasing (optional)"
+        required: false
+        default: ""
+        type: string
+      make-env:
+        required: false
+        default: ""
+        type: string
+      bundle-paths:
+        description: "Paths packed into the bundle tar (default: the §6.8 disassembly set)"
+        required: false
+        default: "README.md CHANGELOG.md SPEC_VERSION LICENSE rom vendor"
+        type: string
+      ci-repo:
+        required: false
+        default: "bergie/uxn-ci"
+        type: string
+      ci-ref:
+        required: false
+        default: "main"
+        type: string
+      node-version:
+        required: false
+        default: "24"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check out the uxn-ci toolbox
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.ci-repo }}
+          ref: ${{ inputs.ci-ref }}
+          path: .uxn-ci
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Build uxncli
+        run: |
+          mkdir -p bin
+          cc -O2 -DNDEBUG -o bin/uxncli .uxn-ci/vendor/uxn/uxncli.c
+          echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+      - name: Install app dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then npm ci; fi
+      - name: Build and verify (make)
+        if: inputs.make-targets != ''
+        shell: bash
+        run: |
+          while IFS= read -r kv; do [ -n "$kv" ] && export "$kv"; done <<'ENVEOF'
+          ${{ inputs.make-env }}
+          ENVEOF
+          make ${{ inputs.make-targets }}
+      - name: Locate the assembled ROM
+        id: rom
+        run: |
+          rom="${{ inputs.assembler-rom }}"
+          [ -n "$rom" ] || rom="$(basename '${{ inputs.entry }}' .tal).rom"
+          [ -f "$rom" ] || { echo "assembled ROM $rom not found"; exit 1; }
+          echo "path=$rom" >> "$GITHUB_OUTPUT"
+          echo "sym=${rom%.rom}.rom.sym" >> "$GITHUB_OUTPUT"
+      - name: Verify the tag against the ROM's bundle degree (field 58)
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys
+          rom = open(os.environ["ROM"], "rb").read()
+          # the metadata address rides the |0100 prologue: a0 hb lb 80 06 37
+          # (drifblim output is page-offset: file byte 0 IS address 0x100)
+          assert rom[0:1] == b"\xa0" and rom[3:6] == b"\x80\x06\x37", "no metadata registration at |0100"
+          meta = (rom[1] << 8) | rom[2]
+          block = rom[meta - 0x100 + 1:]  # skip the @meta $1 pad byte
+          # four strings, newline-separated (uxnasm metadata convention:
+          # name/author/date end with 0a, the description ends with 00)
+          end = block.index(0, 0)
+          strings = block[0:end].decode("utf8").split("\n")
+          assert len(strings) == 4, f"expected 4 metadata strings, got {len(strings)}"
+          pos = end + 1
+          count = block[pos]; pos += 1
+          fields = {}
+          for _ in range(count):
+              tag = block[pos]; fields[tag] = block[pos+1:pos+3].hex(); pos += 3
+          assert 0x56 in fields and fields[0x56] == "0050", "not a Varvara 80K ROM"
+          assert 0x57 in fields and fields[0x57] == "0064", "not a Volvelle 100K bundle"
+          assert 0x58 in fields, "no bundle degree (field 58)"
+          degree = int(fields[0x58], 16)
+          tag = os.environ["TAG"].lstrip("v").rstrip("Kk")
+          assert tag and int(tag) == degree, f"tag {os.environ['TAG']} != ROM degree {degree}K"
+          print(f"release {os.environ['TAG']}: {strings[0]} by {strings[1]}, bundle degree {degree}K — verified")
+          EOF
+        env:
+          ROM: ${{ steps.rom.outputs.path }}
+          TAG: ${{ github.ref_name }}
+      - name: Pack the deterministic ustar bundle
+        run: |
+          paths="${{ inputs.bundle-paths }}"
+          # keep only paths that exist in this repo (graphs/, schemas/ are optional)
+          keep=""; for p in $paths; do [ -e "$p" ] && keep="$keep $p"; done
+          name="${GITHUB_REPOSITORY#*/}"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+              --format=ustar -cf "$name-$GITHUB_REF_NAME.tar" $keep
+          shasum -a 256 "$name-$GITHUB_REF_NAME.tar" > "$name-$GITHUB_REF_NAME.tar.sha256"
+          echo "tar=$name-$GITHUB_REF_NAME.tar" >> "$GITHUB_ENV"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            "${{ env.tar }}" "${{ env.tar }}.sha256" \
+            "${{ steps.rom.outputs.path }}" "${{ steps.rom.outputs.sym }}"

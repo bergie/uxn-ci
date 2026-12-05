@@ -1,0 +1,25 @@
+name: "Uxn toolchain"
+description: "Build the vendored Volvelle uxncli (a stock-Varvara console VM, one ANSI C file) and put it on PATH; verify the vendored Drifblim ROM hash."
+branding:
+  icon: "cpu"
+  color: "purple"
+inputs:
+  uxncli-source:
+    description: "Directory containing uxncli.c (relative to this action)"
+    required: false
+    default: "vendor/uxn"
+runs:
+  using: "composite"
+  steps:
+    - name: Build uxncli
+      shell: sh
+      run: |
+        mkdir -p "$GITHUB_WORKSPACE/bin"
+        cc -O2 -DNDEBUG -o "$GITHUB_WORKSPACE/bin/uxncli" "${{ github.action_path }}/${{ inputs.uxncli-source }}/uxncli.c"
+        echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+    - name: Verify vendored Drifblim
+      shell: sh
+      run: |
+        want=$(python3 -c "import json;print([e['sha256'] for e in json.load(open('${{ github.action_path }}/vendor/vendor.json')) if e['name']=='drifblim'][0])")
+        echo "$want  ${{ github.action_path }}/vendor/drifblim.rom" | shasum -a 256 -c - >/dev/null
+        echo "vendored drifblim.rom verified ($want)"

@@ -1,0 +1,212 @@
+# Reusable CI for Uxn/Varvara apps (Volvelle utilities and plain uxn apps).
+#
+# Two tiers, both served by this workflow:
+#  - make-based apps: pass `make-targets` (e.g. "check test lint") — the app's
+#    Makefile owns its build (edit: the Drifblim fixpoint; calculator: its own
+#    vendored uxnasm). Set VM/toolchain overrides via `make-env` (KEY=VALUE
+#    lines, exported into the make/test steps).
+#  - plain apps: leave `make-targets` empty and pass `entry` — the workflow
+#    assembles entry.tal with the vendored stock Drifblim and reports the size.
+#    (Stock Drifblim processes only the first ~include of an assembly; apps
+#    with an include tree must use the make tier with their own toolchain.)
+#
+# Optional TAP tests run via @meri-imperiumi/pi-uxn (npm) on `test-glob`.
+#
+# Call it from an app repo (.github/workflows/ci.yml):
+#   jobs:
+#     ci:
+#       uses: <owner>/uxn-ci/.github/workflows/ci.yml@main
+#       with:
+#         make-targets: "check test lint"
+#         test-glob: "test/*-test.tal"
+name: Uxn CI
+
+on:
+  workflow_call:
+    inputs:
+      entry:
+        description: "Entry .tal (used when make-targets is empty)"
+        required: false
+        default: "rom/main.tal"
+        type: string
+      assembler-rom:
+        description: "Assembler ROM for the generic path (default: the vendored stock Drifblim)"
+        required: false
+        default: ""
+        type: string
+      make-targets:
+        description: "Make targets to run (e.g. 'check test lint'); empty = generic Drifblim assemble"
+        required: false
+        default: ""
+        type: string
+      make-env:
+        description: "Multiline KEY=VALUE env exported into the build/test steps"
+        required: false
+        default: ""
+        type: string
+      test-glob:
+        description: "Glob of TAP test .tal files run through the pi-uxn harness (optional)"
+        required: false
+        default: ""
+        type: string
+      ci-repo:
+        description: "This toolbox repo (VM source + vendored Drifblim)"
+        required: false
+        default: "bergie/uxn-ci"
+        type: string
+      ci-ref:
+        required: false
+        default: "main"
+        type: string
+      install-command:
+        description: "Dependency install command (default: npm ci when package-lock.json exists)"
+        required: false
+        default: ""
+        type: string
+      rom-path:
+        description: "Assembled ROM to validate (make tier: the app's committed/assembled ROM; empty and make tier = metadata check skipped)"
+        required: false
+        default: ""
+        type: string
+      check-metadata:
+        description: "ROM metadata validation: auto (parse when the prologue is present), volvelle (hard-require Varvara 80K + Volvelle 100K + bundle degree + manifest), no"
+        required: false
+        default: "auto"
+        type: string
+      artifact-name:
+        description: "Upload the assembled/committed ROM (+ .sym when present) as an artifact with this name; empty = no upload"
+        required: false
+        default: ""
+        type: string
+      node-version:
+        required: false
+        default: "24"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check out the uxn-ci toolbox (VM source, vendored Drifblim)
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.ci-repo }}
+          ref: ${{ inputs.ci-ref }}
+          path: .uxn-ci
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Build uxncli (the console VM)
+        run: |
+          mkdir -p bin
+          cc -O2 -DNDEBUG -o bin/uxncli .uxn-ci/vendor/uxn/uxncli.c
+          echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+      - name: Verify the vendored Drifblim ROM
+        run: |
+          want=$(python3 -c "import json;print([e['sha256'] for e in json.load(open('.uxn-ci/vendor/vendor.json')) if e['name']=='drifblim'][0])")
+          echo "$want  .uxn-ci/vendor/drifblim.rom" | shasum -a 256 -c - >/dev/null
+          echo "vendored drifblim.rom verified"
+      - name: Install app dependencies
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.install-command }}" ]; then
+            ${{ inputs.install-command }}
+          elif [ -f package-lock.json ]; then
+            npm ci
+          fi
+      - name: Build and check (make)
+        if: inputs.make-targets != ''
+        shell: bash
+        run: |
+          while IFS= read -r kv; do [ -n "$kv" ] && export "$kv"; done <<'ENVEOF'
+          ${{ inputs.make-env }}
+          ENVEOF
+          make ${{ inputs.make-targets }}
+      - name: Assemble (generic Drifblim)
+        if: inputs.make-targets == ''
+        shell: bash
+        run: |
+          asm="${{ inputs.assembler-rom }}"
+          [ -n "$asm" ] || asm=".uxn-ci/vendor/drifblim.rom"
+          out="$(basename '${{ inputs.entry }}' .tal).rom"
+          bin/uxncli "$asm" "${{ inputs.entry }}" "$out"
+          echo "ROM: $out ($(wc -c < "$out") bytes)"
+      - name: Locate the ROM
+        id: rom
+        run: |
+          rom="${{ inputs.rom-path }}"
+          if [ -z "$rom" ] && [ -z "${{ inputs.make-targets }}" ]; then
+            rom="$(basename '${{ inputs.entry }}' .tal).rom"
+          fi
+          echo "path=$rom" >> "$GITHUB_OUTPUT"
+          if [ -n "$rom" ]; then echo "sym=${rom%.rom}.rom.sym" >> "$GITHUB_OUTPUT"; fi
+      - name: Validate ROM metadata
+        if: inputs.check-metadata != 'no'
+        run: |
+          rom="${{ steps.rom.outputs.path }}"
+          if [ -z "$rom" ]; then
+            echo "no rom-path given for the make tier — metadata check skipped"
+          elif [ ! -f "$rom" ]; then
+            echo "ROM $rom not found — metadata check skipped"
+          else
+            mode="${{ inputs.check-metadata }}"
+            ROM="$rom" MODE="$mode" python3 - <<'EOF'
+          import os
+          rom = open(os.environ["ROM"], "rb").read()
+          if rom[0:1] != b"\xa0" or rom[3:6] != b"\x80\x06\x37":
+              if os.environ["MODE"] == "volvelle":
+                  raise SystemExit(f"{os.environ['ROM']}: no metadata registration at |0100")
+              print(f"{os.environ['ROM']}: no metadata block — nothing to validate")
+              raise SystemExit(0)
+          meta = (rom[1] << 8) | rom[2]
+          block = rom[meta - 0x100 + 1:]  # skip the @meta $1 pad byte
+          end = block.index(0, 0)
+          strings = block[0:end].decode("utf8").split("\n")
+          assert len(strings) == 4, f"expected 4 metadata strings, got {len(strings)}"
+          pos, count = end + 1, block[end + 1]
+          pos += 1
+          fields = {}
+          for _ in range(count):
+              tag = block[pos]; fields[tag] = block[pos+1:pos+3].hex(); pos += 3
+          print(f"{os.environ['ROM']}: {strings[0]} by {strings[1]} ({strings[2]}), "
+                f"fields: " + ", ".join(f"{t:#04x}={v}" for t, v in sorted(fields.items())))
+          if os.environ["MODE"] == "volvelle":
+              assert 0x56 in fields and fields[0x56] == "0050", "not a Varvara 80K ROM (field 56)"
+              assert 0x57 in fields and fields[0x57] == "0064", "not a Volvelle 100K bundle (field 57)"
+              assert 0x58 in fields, "no bundle degree (field 58)"
+              assert 0xa0 in fields, "no manifest (field a0)"
+              print("volvelle metadata verified")
+          EOF
+          fi
+      - name: Upload the ROM artifact
+        if: inputs.artifact-name != '' && steps.rom.outputs.path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: |
+            ${{ steps.rom.outputs.path }}
+            ${{ steps.rom.outputs.sym }}
+          if-no-files-found: error
+      - name: TAP tests (pi-uxn harness)
+        if: inputs.test-glob != ''
+        shell: bash
+        run: |
+          while IFS= read -r kv; do [ -n "$kv" ] && export "$kv"; done <<'ENVEOF'
+          ${{ inputs.make-env }}
+          ENVEOF
+          node --input-type=module -e '
+            const { runTests } = await import("@meri-imperiumi/pi-uxn/src/runner.js");
+            const { globSync } = await import("node:fs");
+            let fail = 0;
+            for (const f of globSync(process.argv[1])) {
+              const r = await runTests(f, { maxCycles: 4_000_000 });
+              if (!r.ok) { console.error("FAIL " + f, r.failure ?? ""); fail = 1; }
+              else console.log("PASS " + f + " (" + r.assertions + " ok, " + r.cycles + " cycles)");
+            }
+            process.exitCode = fail;
+          ' "${{ inputs.test-glob }}"
