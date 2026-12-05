@@ -114,8 +114,9 @@ jobs:
       - name: Install app dependencies
         shell: bash
         run: |
-          if [ -n "${{ inputs.install-command }}" ]; then
-            ${{ inputs.install-command }}
+          install="${{ inputs.install-command }}"
+          if [ -n "$install" ]; then
+            eval "$install"
           elif [ -f package-lock.json ]; then
             npm ci
           fi
