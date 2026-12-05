@@ -88,6 +88,7 @@ permissions:
 
 jobs:
   ci:
+    name: toolchain + app checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
